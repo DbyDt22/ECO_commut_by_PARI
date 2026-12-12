@@ -11,7 +11,9 @@ import { signToken } from './auth/jwt.js';
 import { requireAuth } from './middleware/require-auth.js';
 import { requireRole } from './middleware/require-role.js';
 import { requireVerified, isCorporateEmail, corporateDomains } from './middleware/require-verified.js';
-import { requestOtp, verifyOtp } from './otp/otp.js';
+import { requestOtp, verifyOtp, ensureActiveOtp, otpDevHookEnabled, devLastOtp, type EnsureResult, type RequestResult } from './otp/otp.js';
+import { OTP_RESEND_COOLDOWN_SECONDS, OTP_TTL_SECONDS } from './otp/otp-rules.js';
+import { warmUpMailer } from './email/mailer.js';
 import { requestPasswordReset, resetPassword } from './password-reset/password-reset.js';
 import { computeRoute } from './routing/route-service.js';
 import type { RouteWeight } from './routing/dijkstra.js';
@@ -377,6 +379,31 @@ app.get('/api/reverse-geocode', async (request, response) => {
   }
 });
 
+// Module 4: what the app needs to show after a code was (or wasn't) sent —
+// the expiry and resend countdowns, or a "Couldn't send code – Resend" state.
+const EMAIL_SEND_FAILED_MESSAGE = "We couldn't send the verification code. Tap Resend to try again.";
+
+// `sent` = an email went out just now. `sent: false` with timers means the
+// previous code is still valid (login reuses it); only `code` signals trouble.
+type OtpBlock =
+  | { sent: boolean; expiresInSeconds: number; resendInSeconds: number }
+  | { sent: false; code: 'email_send_failed'; message: string }
+  | { sent: false; code: 'otp_cooldown'; resendInSeconds: number };
+
+function toOtpBlock(result: RequestResult | EnsureResult): OtpBlock {
+  if (result.ok) {
+    if ('expiresInSeconds' in result) {
+      return { sent: result.sent, expiresInSeconds: result.expiresInSeconds, resendInSeconds: result.resendInSeconds };
+    }
+    // no_account cannot happen right after register/login; report the normal timers.
+    return { sent: true, expiresInSeconds: OTP_TTL_SECONDS, resendInSeconds: OTP_RESEND_COOLDOWN_SECONDS };
+  }
+  if (result.reason === 'cooldown') {
+    return { sent: false, code: 'otp_cooldown', resendInSeconds: result.retryAfterSeconds };
+  }
+  return { sent: false, code: 'email_send_failed', message: EMAIL_SEND_FAILED_MESSAGE };
+}
+
 app.post('/api/auth/register', authLimiter, async (request, response) => {
   try {
     const { fullName, email, password, role } = request.body ?? {};
@@ -442,9 +469,18 @@ app.post('/api/auth/register', authLimiter, async (request, response) => {
         [id, cleanedName, cleanedEmail, passwordHash, cleanedRole],
       );
 
+      // Module 4: email the verification code right away. The account is
+      // kept whatever happens to the email; a failed or timed-out send
+      // (10 s cap) comes back as otp.code = 'email_send_failed' so the app
+      // can offer Resend. The token lets the app finish sign-up straight
+      // into the home screen once the code is confirmed.
+      const otp = toOtpBlock(await requestOtp(cleanedEmail));
+
       return response.status(201).json({
         message: 'Account created successfully.',
+        token: signToken(result.rows[0].id),
         user: toPublicUser(result.rows[0]),
+        otp,
       });
     } catch (dbError) {
       // 23505 = unique_violation. The UNIQUE constraint on email is the
@@ -501,6 +537,20 @@ app.post('/api/auth/login', authLimiter, async (request, response) => {
 
     const token = signToken(user.id);
 
+    // Module 4: an unverified account is sent to the verify screen, never
+    // home. Keep a still-valid code, or email a fresh one if it expired or
+    // was locked by wrong guesses (10 s cap; failure -> email_send_failed).
+    if (!user.email_verified) {
+      const otp = toOtpBlock(await ensureActiveOtp(user.email));
+      return response.status(200).json({
+        message: 'Signed in. Verify your email to continue.',
+        token,
+        user: toPublicUser(user),
+        verificationRequired: true,
+        otp,
+      });
+    }
+
     return response.status(200).json({
       message: 'Signed in successfully.',
       token,
@@ -528,17 +578,29 @@ app.post('/api/auth/otp/request', authLimiter, async (request, response) => {
     const cleanedEmail = email.trim().toLowerCase();
     const result = await requestOtp(cleanedEmail);
 
-    if (!result.ok) {
+    if (!result.ok && result.reason === 'cooldown') {
       return response.status(429).json({
         message: `Please wait ${result.retryAfterSeconds} seconds before requesting a new code.`,
+        code: 'otp_cooldown',
         retryAfterSeconds: result.retryAfterSeconds,
       });
     }
 
-    // Same message whether or not the email is registered, so this
-    // can't be used to discover which accounts exist.
+    // Only reachable for a registered email (unknown ones never send), and
+    // only while SMTP is failing; the user must hear that no code is coming.
+    if (!result.ok) {
+      return response.status(502).json({
+        message: EMAIL_SEND_FAILED_MESSAGE,
+        code: 'email_send_failed',
+      });
+    }
+
+    // Same message and timers whether or not the email is registered, so
+    // this can't be used to discover which accounts exist.
     return response.status(200).json({
       message: 'If that email is registered, a verification code has been sent.',
+      expiresInSeconds: OTP_TTL_SECONDS,
+      resendInSeconds: OTP_RESEND_COOLDOWN_SECONDS,
     });
   } catch (error) {
     console.error('OTP request error:', error);
@@ -576,8 +638,15 @@ app.post('/api/auth/otp/verify', authLimiter, async (request, response) => {
       wrong_code: 'Invalid code. Please try again.',
     };
 
+    const message =
+      result.reason === 'wrong_code' && result.attemptsRemaining !== undefined
+        ? `Invalid code. ${result.attemptsRemaining} ${result.attemptsRemaining === 1 ? 'attempt' : 'attempts'} left.`
+        : messages[result.reason];
+
     return response.status(400).json({
-      message: messages[result.reason],
+      message,
+      code: result.reason,
+      ...(result.attemptsRemaining !== undefined ? { attemptsRemaining: result.attemptsRemaining } : {}),
     });
   } catch (error) {
     console.error('OTP verify error:', error);
@@ -587,6 +656,19 @@ app.post('/api/auth/otp/verify', authLimiter, async (request, response) => {
     });
   }
 });
+
+// Dev-only: the last code sent to an email, for automated smoke tests (the
+// database only stores a hash). Registered ONLY when NODE_ENV !== 'production'
+// AND OTP_DEV_HOOK=1; otherwise the route does not exist at all (404).
+if (otpDevHookEnabled()) {
+  console.warn('[DEV] OTP_DEV_HOOK=1: GET /api/dev/last-otp is enabled. Never set this outside local testing.');
+  app.get('/api/dev/last-otp', (request, response) => {
+    const email = typeof request.query.email === 'string' ? request.query.email.trim().toLowerCase() : '';
+    const code = email ? devLastOtp(email) : undefined;
+    if (!code) return response.status(404).json({ message: 'No code recorded for that email.' });
+    return response.json({ email, code });
+  });
+}
 
 app.post('/api/auth/password/request-reset', authLimiter, async (request, response) => {
   try {
@@ -2560,6 +2642,8 @@ attachRealtime(httpServer);
 
 httpServer.listen(port, '0.0.0.0', () => {
   console.log(`ECO COMMUTE backend running on port ${port} (WebSocket at /ws)`);
+  // Module 4: open the SMTP pool now so the first OTP email is fast.
+  void warmUpMailer();
 });
 
 // Module 3 safety net: settle any completed trip whose fares weren't

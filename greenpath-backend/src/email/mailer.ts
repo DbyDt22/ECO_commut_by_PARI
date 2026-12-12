@@ -1,7 +1,13 @@
 import nodemailer, { type Transporter } from 'nodemailer';
+import { log } from '../lib/logger.js';
+import { buildOtpEmail, type OtpPurpose } from './otp-template.js';
 
 let transporterPromise: Promise<Transporter> | null = null;
 let usingEthereal = false;
+
+// Socket-level limits so a dead or slow SMTP server fails fast instead of
+// holding a pooled connection open; the OTP caller also has its own 10 s cap.
+const SMTP_TIMEOUTS = { connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 15_000 };
 
 async function getTransporter(): Promise<Transporter> {
   if (transporterPromise) {
@@ -11,8 +17,15 @@ async function getTransporter(): Promise<Transporter> {
   const host = process.env.SMTP_HOST;
 
   if (host) {
+    // pool: true keeps a few authenticated SMTP connections open and reuses
+    // them, so an OTP send skips the TCP + TLS + AUTH handshake (the slow
+    // part with Gmail) after the first message.
     transporterPromise = Promise.resolve(
       nodemailer.createTransport({
+        pool: true,
+        maxConnections: 3,
+        maxMessages: 100,
+        ...SMTP_TIMEOUTS,
         host,
         port: Number(process.env.SMTP_PORT) || 587,
         secure: process.env.SMTP_SECURE === 'true',
@@ -30,6 +43,8 @@ async function getTransporter(): Promise<Transporter> {
       .createTestAccount()
       .then((testAccount) =>
         nodemailer.createTransport({
+          pool: true,
+          maxConnections: 3,
           host: 'smtp.ethereal.email',
           port: 587,
           secure: false,
@@ -37,11 +52,44 @@ async function getTransporter(): Promise<Transporter> {
             user: testAccount.user,
             pass: testAccount.pass,
           },
+          ...SMTP_TIMEOUTS,
         }),
-      );
+      )
+      .catch((error) => {
+        // Don't cache a failed Ethereal sign-up forever; try again next send.
+        transporterPromise = null;
+        throw error;
+      });
   }
 
   return transporterPromise;
+}
+
+// Called once at server start: creates the transport (Ethereal account or
+// pooled SMTP) and opens + authenticates a connection, so the first sign-up
+// doesn't pay the multi-second cold start inside its 10 s send budget.
+// Never throws; a failure here just means the first send connects itself.
+export async function warmUpMailer(): Promise<void> {
+  const startedAt = Date.now();
+  try {
+    const transporter = await getTransporter();
+    await transporter.verify();
+    log('info', 'email.warmup', { ok: true, ms: Date.now() - startedAt, transport: usingEthereal ? 'ethereal' : 'smtp' });
+  } catch (error) {
+    log('warn', 'email.warmup', { ok: false, ms: Date.now() - startedAt, error: (error as Error).message });
+  }
+}
+
+// Codes may appear in the log only outside production (local dev and the
+// Ethereal test inbox), never on a real deployment.
+export function mayLogOtpCodes(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.NODE_ENV !== 'production';
+}
+
+// "pa•••@gmail.com" — enough to follow a send in the log without the full address.
+function maskAddress(address: string): string {
+  const [name, domain] = address.split('@');
+  return domain ? `${name.slice(0, 2)}•••@${domain}` : '•••';
 }
 
 // Addresses that can never accept mail. The seed and the smoke tests create
@@ -91,48 +139,48 @@ function redirectBanner(redirectedFrom: string | undefined): { subject: string; 
   };
 }
 
-type OtpPurpose = 'verify' | 'reset';
-
 export async function sendOtpEmail(
   to: string,
   code: string,
   purpose: OtpPurpose,
+  ttlMinutes = 5,
 ): Promise<void> {
-  const isReset = purpose === 'reset';
-  const label = isReset ? 'PASSWORD RESET' : 'OTP';
-  const subject = isReset
-    ? 'Your ECO COMMUTE password reset code'
-    : 'Your ECO COMMUTE verification code';
-  const action = isReset ? 'reset your password' : 'verify your email';
-  const from = process.env.MAIL_FROM || 'ECO COMMUTE <no-reply@ecocommute.app>';
+  const label = purpose === 'reset' ? 'PASSWORD RESET' : 'OTP';
+  const from = process.env.MAIL_FROM || 'GreenPath <no-reply@greenpath.app>';
 
-  console.log(`[${label}] Code for ${to}: ${code}`);
+  if (mayLogOtpCodes()) {
+    console.log(`[${label}] (dev only) Code for ${to}: ${code}`);
+  }
 
   const recipient = resolveRecipient(to);
   if (!recipient) {
     skipNotice(to);
+    log('info', 'email.otp.skipped', { purpose, to: maskAddress(to), reason: 'undeliverable_demo_address' });
     return;
   }
   const banner = redirectBanner(recipient.redirectedFrom);
+  const email = buildOtpEmail({ code, purpose, ttlMinutes, bannerLine: banner.line || undefined });
 
+  // Unlike the safety emails below, a failed OTP send is NOT swallowed: the
+  // caller must tell the user "Couldn't send code" instead of leaving them
+  // waiting for an email that will never arrive.
+  const startedAt = Date.now();
   try {
     const transporter = await getTransporter();
-
     const info = await transporter.sendMail({
       from,
       to: recipient.to,
-      subject: banner.subject + subject,
-      text:
-        (banner.line ? `${banner.line}\n\n` : '') +
-        `Your ECO COMMUTE code to ${action} is: ${code}\n\n` +
-        `This code expires in 5 minutes. ` +
-        `If you didn't request it, you can safely ignore this email.`,
-      html:
-        (banner.line ? `<p><em>${escapeHtml(banner.line)}</em></p>` : '') +
-        `<p>Your ECO COMMUTE code to ${action} is:</p>` +
-        `<p style="font-size:24px;font-weight:bold;letter-spacing:4px">${code}</p>` +
-        `<p>This code expires in 5 minutes. ` +
-        `If you didn't request it, you can safely ignore this email.</p>`,
+      subject: banner.subject + email.subject,
+      text: email.text,
+      html: email.html,
+    });
+
+    log('info', 'email.otp.sent', {
+      purpose,
+      to: maskAddress(recipient.to),
+      ms: Date.now() - startedAt,
+      ok: true,
+      transport: usingEthereal ? 'ethereal' : 'smtp',
     });
 
     if (usingEthereal) {
@@ -142,10 +190,15 @@ export async function sendOtpEmail(
       }
     }
   } catch (error) {
-    console.error(
-      'Email send failed (the code is in the server log above):',
-      error,
-    );
+    log('error', 'email.otp.sent', {
+      purpose,
+      to: maskAddress(recipient.to),
+      ms: Date.now() - startedAt,
+      ok: false,
+      transport: usingEthereal ? 'ethereal' : 'smtp',
+      error: (error as Error).message,
+    });
+    throw error;
   }
 }
 

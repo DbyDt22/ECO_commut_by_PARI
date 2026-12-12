@@ -71,7 +71,14 @@ export async function requestPasswordReset(
     [randomUUID(), email, codeHash, new Date(Date.now() + CODE_TTL_MS)],
   );
 
-  await sendOtpEmail(email, code, 'reset');
+  // sendOtpEmail now throws on failure (registration needs that). Password
+  // reset keeps its previous best-effort behaviour: the failure is already
+  // logged by the mailer, and the response stays the same either way.
+  try {
+    await sendOtpEmail(email, code, 'reset', CODE_TTL_MS / 60_000);
+  } catch {
+    /* logged in mailer as email.otp.sent ok=false */
+  }
 
   return { ok: true };
 }
