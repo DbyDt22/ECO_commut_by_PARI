@@ -30,8 +30,13 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
-.env*.local
+# local env files (EXPO_PUBLIC_API_URL etc.); only a template may be tracked
+.env
+.env*
+!.env.example
+
+# Local backup copies
+.*-backup-*/
 
 # typescript
 *.tsbuildinfo

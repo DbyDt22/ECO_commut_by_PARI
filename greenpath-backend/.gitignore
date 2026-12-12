@@ -1,3 +1,15 @@
-node_modules
-dist
+node_modules/
+dist/
+.expo/
+
+# Environment files hold live credentials; backups of .env (.env.bak-*) too.
+# .env.example is safe and stays tracked.
 .env
+.env*
+!.env.example
+
+# Local backup copies
+.*-backup-*/
+
+# Large OSM extracts used to build the road network (re-downloadable)
+data/
