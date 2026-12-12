@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
@@ -21,6 +21,7 @@ export default function VerifyEmailScreen() {
 
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [expiresAt, setExpiresAt] = useState(
     () => Date.now() + 5 * 60 * 1000,
@@ -28,6 +29,33 @@ export default function VerifyEmailScreen() {
   const [resendAt, setResendAt] = useState(
     () => Date.now() + 30 * 1000,
   );
+
+  const otpRequested = useRef(false);
+
+  useEffect(() => {
+    if (otpRequested.current || !email) {
+      return;
+    }
+
+    otpRequested.current = true;
+
+    const apiUrl = process.env.EXPO_PUBLIC_API_URL;
+
+    if (!apiUrl) {
+      return;
+    }
+
+    fetch(`${apiUrl}/api/auth/otp/request`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email }),
+    }).catch((requestError) => {
+      console.error('Auto OTP request failed:', requestError);
+    });
+  }, [email]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -55,9 +83,8 @@ export default function VerifyEmailScreen() {
     ? `${emailName.slice(0, 2)}••@${emailDomain}`
     : 'your corporate email';
 
-  function verifyCode() {
-    if (Date.now() >= expiresAt) {
-      setError('This code has expired. Please request a new code.');
+  async function verifyCode() {
+    if (submitting) {
       return;
     }
 
@@ -66,43 +93,102 @@ export default function VerifyEmailScreen() {
       return;
     }
 
-    // Frontend demonstration only. Replace with an API call later.
-    if (code !== '123456') {
-      setError('Invalid code. Please try again.');
+    const apiUrl = process.env.EXPO_PUBLIC_API_URL;
+
+    if (!apiUrl) {
+      setError('The API address has not been configured.');
       return;
     }
 
     setError('');
+    setSubmitting(true);
 
-    Alert.alert(
-      'Demo completed',
-      'The verification screen works. Real account verification will be connected to the backend.',
-      [
+    try {
+      const response = await fetch(`${apiUrl}/api/auth/otp/verify`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email, code }),
+      });
+
+      const data = (await response.json()) as {
+        message?: string;
+      };
+
+      if (!response.ok) {
+        setError(data.message || 'Verification failed.');
+        return;
+      }
+
+      Alert.alert('Email verified', 'Your email has been verified.', [
         {
-          text: 'Back to login',
+          text: 'Sign in',
           onPress: () => router.replace('/'),
         },
-      ],
-    );
+      ]);
+    } catch (requestError) {
+      console.error('OTP verify request failed:', requestError);
+
+      setError(
+        'Cannot connect to the backend. Check your Wi-Fi, API address and backend server.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
-  function resendCode() {
+  async function resendCode() {
     const currentTime = Date.now();
 
-    if (currentTime < resendAt) {
+    if (currentTime < resendAt || submitting) {
       return;
     }
 
-    setNow(currentTime);
-    setExpiresAt(currentTime + 5 * 60 * 1000);
-    setResendAt(currentTime + 30 * 1000);
-    setCode('');
-    setError('');
+    const apiUrl = process.env.EXPO_PUBLIC_API_URL;
 
-    Alert.alert(
-      'Demo code reset',
-      'Use 123456 again. Email delivery will be added with the backend.',
-    );
+    if (!apiUrl) {
+      setError('The API address has not been configured.');
+      return;
+    }
+
+    setError('');
+    setSubmitting(true);
+
+    try {
+      const response = await fetch(`${apiUrl}/api/auth/otp/request`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email }),
+      });
+
+      const data = (await response.json()) as {
+        message?: string;
+      };
+
+      if (response.status === 429) {
+        setError(data.message || 'Please wait before requesting a new code.');
+        return;
+      }
+
+      const now = Date.now();
+      setNow(now);
+      setExpiresAt(now + 5 * 60 * 1000);
+      setResendAt(now + 30 * 1000);
+      setCode('');
+    } catch (requestError) {
+      console.error('OTP resend request failed:', requestError);
+
+      setError(
+        'Cannot connect to the backend. Check your Wi-Fi, API address and backend server.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function changeEmail() {
@@ -173,6 +259,7 @@ export default function VerifyEmailScreen() {
                   maxLength={6}
                   autoCorrect={false}
                   selectionColor="#006052"
+                  editable={!submitting}
                 />
 
                 {error ? (
@@ -197,10 +284,12 @@ export default function VerifyEmailScreen() {
 
                 <Pressable
                   accessibilityRole="button"
+                  accessibilityState={{ disabled: submitting }}
                   onPress={verifyCode}
+                  disabled={submitting}
                   style={({ pressed }) => [
                     styles.button,
-                    pressed && styles.pressed,
+                    (pressed || submitting) && styles.pressed,
                   ]}
                 >
                   <LinearGradient
@@ -211,7 +300,11 @@ export default function VerifyEmailScreen() {
                     style={styles.gradient}
                   >
                     <Text style={styles.buttonText}>
-                      {error ? 'Try Again' : 'Verify Email'} →
+                      {submitting
+                        ? 'Verifying...'
+                        : error
+                          ? 'Try Again →'
+                          : 'Verify Email →'}
                     </Text>
                   </LinearGradient>
                 </Pressable>
@@ -219,9 +312,9 @@ export default function VerifyEmailScreen() {
                 <Pressable
                   accessibilityRole="button"
                   accessibilityState={{
-                    disabled: resendSeconds > 0,
+                    disabled: resendSeconds > 0 || submitting,
                   }}
-                  disabled={resendSeconds > 0}
+                  disabled={resendSeconds > 0 || submitting}
                   onPress={resendCode}
                   style={styles.resendButton}
                 >
@@ -231,16 +324,13 @@ export default function VerifyEmailScreen() {
                       : 'Resend verification code'}
                   </Text>
                 </Pressable>
-
-                <Text style={styles.demoNote}>
-                  Frontend preview · Demo code 123456
-                </Text>
               </View>
             </View>
 
             <Pressable
               accessibilityRole="button"
               onPress={changeEmail}
+              disabled={submitting}
               style={styles.changeEmail}
             >
               <Text style={styles.link}>Change email address</Text>
@@ -402,12 +492,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#006052',
     textAlign: 'center',
-  },
-  demoNote: {
-    fontSize: 11,
-    color: '#6A8078',
-    textAlign: 'center',
-    marginTop: 12,
   },
   changeEmail: {
     minHeight: 44,
