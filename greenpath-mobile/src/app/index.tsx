@@ -1,7 +1,6 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
 import {
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -14,6 +13,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { saveToken } from '../lib/auth-token';
 
 export default function LoginScreen() {
   const [email, setEmail] = useState('');
@@ -21,8 +21,13 @@ export default function LoginScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [focusedField, setFocusedField] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  function handleSignIn() {
+  async function handleSignIn() {
+    if (submitting) {
+      return;
+    }
+
     const trimmedEmail = email.trim();
 
     if (!trimmedEmail || !password) {
@@ -35,12 +40,50 @@ export default function LoginScreen() {
       return;
     }
 
-    setError('');
+    const apiUrl = process.env.EXPO_PUBLIC_API_URL;
 
-    Alert.alert(
-      'Form ready',
-      'Your inputs passed the basic checks. We will connect sign-in to the backend later.'
-    );
+    if (!apiUrl) {
+      setError('The API address has not been configured.');
+      return;
+    }
+
+    setError('');
+    setSubmitting(true);
+
+    try {
+      const response = await fetch(`${apiUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          email: trimmedEmail,
+          password,
+        }),
+      });
+
+      const data = (await response.json()) as {
+        message?: string;
+        token?: string;
+      };
+
+      if (!response.ok || !data.token) {
+        setError(data.message || 'Unable to sign in.');
+        return;
+      }
+
+      await saveToken(data.token);
+      router.replace('/(tabs)/home');
+    } catch (requestError) {
+      console.error('Login request failed:', requestError);
+
+      setError(
+        'Cannot connect to the backend. Check your Wi-Fi, API address and backend server.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -96,6 +139,7 @@ export default function LoginScreen() {
                     autoCapitalize="none"
                     autoCorrect={false}
                     autoComplete="email"
+                    editable={!submitting}
                   />
                 </View>
 
@@ -137,6 +181,7 @@ export default function LoginScreen() {
                     autoComplete="current-password"
                     returnKeyType="go"
                     onSubmitEditing={handleSignIn}
+                    editable={!submitting}
                   />
 
                   <Pressable
@@ -145,6 +190,7 @@ export default function LoginScreen() {
                     accessibilityLabel={
                       showPassword ? 'Hide password' : 'Show password'
                     }
+                    disabled={submitting}
                     onPress={() => setShowPassword((current) => !current)}
                   >
                     <Text style={styles.smallLink}>
@@ -165,10 +211,12 @@ export default function LoginScreen() {
 
                 <Pressable
                   accessibilityRole="button"
+                  accessibilityState={{ disabled: submitting }}
                   onPress={handleSignIn}
+                  disabled={submitting}
                   style={({ pressed }) => [
                     styles.button,
-                    pressed && styles.pressedButton,
+                    (pressed || submitting) && styles.pressedButton,
                   ]}
                 >
                   <LinearGradient
@@ -178,8 +226,13 @@ export default function LoginScreen() {
                     end={{ x: 1, y: 0 }}
                     style={styles.buttonGradient}
                   >
-                    <Text style={styles.buttonText}>Sign In</Text>
-                    <Text style={styles.buttonArrow}>→</Text>
+                    <Text style={styles.buttonText}>
+                      {submitting ? 'Signing In...' : 'Sign In'}
+                    </Text>
+
+                    {!submitting ? (
+                      <Text style={styles.buttonArrow}>→</Text>
+                    ) : null}
                   </LinearGradient>
                 </Pressable>
 
@@ -195,21 +248,12 @@ export default function LoginScreen() {
               <Pressable
                 accessibilityRole="button"
                 hitSlop={8}
+                disabled={submitting}
                 onPress={() => router.push('/register')}
               >
                 <Text style={styles.footerLink}>Create account</Text>
               </Pressable>
             </View>
-
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => router.push('/profile')}
-              style={styles.profilePreviewButton}
-            >
-              <Text style={styles.profilePreviewText}>
-                Preview profile (demo)
-              </Text>
-            </Pressable>
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -416,15 +460,5 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: '#006052',
-  },
-  profilePreviewButton: {
-    alignSelf: 'center',
-    padding: 12,
-    marginTop: 2,
-  },
-  profilePreviewText: {
-    color: '#006052',
-    fontSize: 13,
-    fontWeight: '600',
   },
 });

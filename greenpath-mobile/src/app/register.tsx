@@ -273,7 +273,7 @@ export default function RegisterScreen() {
                   </Text>
                 ) : null}
 
-                <View style={styles.badge}>
+                <View style={[styles.badge, { marginTop: 16 }]}>
                   <Text style={styles.badgeText}>
                     Employee registration
                   </Text>

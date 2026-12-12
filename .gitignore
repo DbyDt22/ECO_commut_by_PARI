@@ -1,7 +1,19 @@
+# Environment files hold live credentials (SMTP password, JWT secret, DB URL).
+# Only the documented templates are tracked.
 **/.env
 **/.env.*
+**/.env*.local
+!**/.env.example
+
+# Dependencies and build output
 **/node_modules/
 **/.expo/
 **/dist/
 **/build/
+
+# Local backup copies (.m4-backup-*, .wallet-backup-*, ...) and database dumps
+.*-backup-*/
+**/.*-backup-*/
+greenpath-db-backups/
+
 **/.DS_Store
