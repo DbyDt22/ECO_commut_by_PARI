@@ -13,3 +13,7 @@ dist/
 
 # Large OSM extracts used to build the road network (re-downloadable)
 data/
+
+# Clipped road network CSVs produced by scripts/road-subset.sh (tens of MB,
+# regenerate with: ./scripts/road-subset.sh export)
+road-subset/
