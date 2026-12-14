@@ -17,3 +17,7 @@ data/
 # Clipped road network CSVs produced by scripts/road-subset.sh (tens of MB,
 # regenerate with: ./scripts/road-subset.sh export)
 road-subset/
+
+# One-off credential output from scripts/create-admin.ts. Read it, change the
+# password, then delete the file.
+.admin-credentials.txt
