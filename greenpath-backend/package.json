@@ -6,9 +6,10 @@
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "dev": "node --max-old-space-size=6144 ./node_modules/.bin/tsx watch src/server.ts",
-    "build": "tsc",
-    "start": "node --max-old-space-size=6144 dist/server.js",
-    "db:migrate": "tsx src/db/migrate.ts"
+    "build": "tsc && node scripts/copy-assets.mjs",
+    "start": "node dist/server.js",
+    "db:migrate": "tsx src/db/migrate.ts",
+    "db:migrate:prod": "node dist/db/migrate.js"
   },
   "keywords": [],
   "author": "",
