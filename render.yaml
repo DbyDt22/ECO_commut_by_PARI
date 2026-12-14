@@ -115,6 +115,11 @@ services:
     buildCommand: npm ci && npm run build
     staticPublishPath: ./dist
     envVars:
+      # Same runtime as the backend; Vite's rolldown build needs a current
+      # Node, and an unpinned build image can lag behind.
+      - key: NODE_VERSION
+        value: "22"
+
       # Vite inlines this at BUILD time, so changing it needs a rebuild,
       # not just a restart. Set it to the backend's full URL, e.g.
       # https://greenpath-backend.onrender.com - src/lib/api.ts derives the
