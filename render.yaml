@@ -36,7 +36,16 @@ services:
       # heap and the kernel kills the process before a collection runs.
       # PORT is injected by Render and is read by src/server.ts.
       - key: NODE_OPTIONS
-        value: --max-old-space-size=400
+        value: --max-old-space-size=340
+
+      # Bounds the in-memory road graph (minLat,minLng,maxLat,maxLng). The
+      # database holds the Colombo metro import (589k edges, ~517 MB in
+      # memory - over the limit); this box covers Moratuwa to Kadawatha
+      # with 337k edges. Measured peak with 8 concurrent cross-metro routes:
+      # ~440 MB. If Render reports memory pressure, narrow it to the city
+      # core 6.85,79.82,7.00,79.95 (185k edges, ~300 MB peak).
+      - key: ROUTING_BBOX
+        value: 6.80,79.82,7.05,79.98
 
       # Neon pooled connection string. Secret - set in the dashboard.
       - key: DATABASE_URL
