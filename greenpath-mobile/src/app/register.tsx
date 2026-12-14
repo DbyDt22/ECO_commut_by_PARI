@@ -13,6 +13,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { saveToken } from '../lib/auth-token';
+import { verifyParamsFor, type OtpBlock } from '../lib/otp';
 
 export default function RegisterScreen() {
   const [fullName, setFullName] = useState('');
@@ -83,6 +85,8 @@ export default function RegisterScreen() {
 
       const data = (await response.json()) as {
         message?: string;
+        token?: string;
+        otp?: OtpBlock;
       };
 
       if (!response.ok) {
@@ -90,12 +94,16 @@ export default function RegisterScreen() {
         return;
       }
 
-      router.push({
+      // Module 4: the account exists and the code has already been emailed
+      // (or the send failed — the verify screen then offers Resend). Keep the
+      // session so a correct code lands straight on the home screen.
+      if (data.token) {
+        await saveToken(data.token);
+      }
+
+      router.replace({
         pathname: '/verify-email',
-        params: {
-          email: cleanedEmail,
-          fullName: cleanedName,
-        },
+        params: verifyParamsFor(cleanedEmail, data.otp),
       });
     } catch (requestError) {
       console.error('Registration request failed:', requestError);

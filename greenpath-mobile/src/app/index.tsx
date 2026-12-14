@@ -14,6 +14,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { saveToken } from '../lib/auth-token';
+import { verifyParamsFor, type OtpBlock } from '../lib/otp';
 
 export default function LoginScreen() {
   const [email, setEmail] = useState('');
@@ -66,6 +67,9 @@ export default function LoginScreen() {
       const data = (await response.json()) as {
         message?: string;
         token?: string;
+        verificationRequired?: boolean;
+        user?: { email?: string; emailVerified?: boolean };
+        otp?: OtpBlock;
       };
 
       if (!response.ok || !data.token) {
@@ -74,6 +78,17 @@ export default function LoginScreen() {
       }
 
       await saveToken(data.token);
+
+      // Module 4: an unverified account goes to the verify screen, not home.
+      // The backend already kept the current code or emailed a fresh one.
+      if (data.verificationRequired || data.user?.emailVerified === false) {
+        router.replace({
+          pathname: '/verify-email',
+          params: verifyParamsFor(data.user?.email ?? trimmedEmail, data.otp),
+        });
+        return;
+      }
+
       router.replace('/(tabs)/home');
     } catch (requestError) {
       console.error('Login request failed:', requestError);

@@ -5,7 +5,15 @@
 // nothing about the underlying request pattern changes.
 export type ApiResult<T> =
   | { ok: true; status: number; data: T }
-  | { ok: false; status: number; message: string; unauthorized: boolean; code?: string };
+  | {
+      ok: false;
+      status: number;
+      message: string;
+      unauthorized: boolean;
+      code?: string;
+      // The rest of the error body (e.g. retryAfterSeconds, attemptsRemaining).
+      details?: Record<string, unknown>;
+    };
 
 type ApiRequestOptions = {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -64,6 +72,7 @@ export async function apiRequest<T = unknown>(
         unauthorized: response.status === 401,
         // Machine-readable reason, when the backend sends one (e.g. 'wallet_negative').
         code: typeof code === 'string' ? code : undefined,
+        details: data && typeof data === 'object' ? (data as Record<string, unknown>) : undefined,
       };
     }
 
